@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use config::registry::Registry;
 use config::service::Settings;
-use config::workspace::Workspace;
+use config::workspace::{Workspace, WorkspaceFolder};
 use exthost::scan::scan_extension;
 use gpui::TestAppContext;
 use serde_json::json;
@@ -17,7 +17,7 @@ use crate::theme::load_theme;
 use crate::uri::Uri;
 use crate::workbench::Workbench;
 use crate::workbench::opener::Target;
-use crate::workbench::workspace_editing::{file_folder_to_add, uri_folder_to_add};
+use crate::workbench::workspace_editing::{file_folder_to_add, file_folder_to_remove, named_in_workspace, uri_folder_to_add, uri_folder_to_remove};
 
 /// mainThreadWorkspace.ts `$getWorkspaceFolderLocations`: once the host asks, each folder's one location (itself)
 /// goes to it, now and after each folder change; a new host asks again.
@@ -835,4 +835,31 @@ fn a_folder_of_another_scheme_is_added_without_a_trailing_separator() {
     let stripped: Vec<(String, Option<String>)> = stripped.into_iter().map(|(folder, name)| (folder.uri().to_string(false), name)).collect();
     let n = Some("n".to_owned());
     assert_eq!(stripped, [("vscode-vfs://github/a".to_owned(), n.clone()), ("vscode-vfs://github/".to_owned(), n.clone()), ("vscode-vfs://github/a".to_owned(), n.clone()), ("memfs:/c%3A/".to_owned(), n.clone()), ("memfs:c%3A/".to_owned(), n)]);
+}
+
+#[test]
+fn a_folder_to_remove_is_named_by_its_basename() {
+    let folder = file_folder_to_remove(std::path::PathBuf::from("/work/project/"));
+    assert_eq!((folder.name.as_str(), folder.fs_path()), ("project", Path::new("/work/project")));
+}
+
+#[test]
+fn a_folder_to_remove_takes_the_name_the_workspace_gave_it() {
+    let existing = [WorkspaceFolder::file(std::path::PathBuf::from("/work/api"), "Backend".to_owned()), WorkspaceFolder::new(Uri::parse("vscode-vfs://github/a/web").unwrap(), "Web".to_owned())];
+    let named = named_in_workspace(&existing, file_folder_to_remove(std::path::PathBuf::from("/work/api/")));
+    assert_eq!(named.name, "Backend");
+    let named = named_in_workspace(&existing, uri_folder_to_remove(Uri::parse("vscode-vfs://github/a/web").unwrap()));
+    assert_eq!(named.name, "Web");
+    let absent = named_in_workspace(&existing, file_folder_to_remove(std::path::PathBuf::from("/work/other")));
+    assert_eq!(absent.name, "other");
+}
+
+/// Two folders with one `fsPath` but another authority are two folders: the one named is the one removed, under its own name.
+#[test]
+fn a_folder_to_remove_is_matched_by_uri_not_by_path() {
+    let existing = [WorkspaceFolder::new(Uri::parse("vscode-vfs://other/a/web").unwrap(), "Other".to_owned()), WorkspaceFolder::new(Uri::parse("vscode-vfs://github/a/web").unwrap(), "Web".to_owned())];
+    let named = named_in_workspace(&existing, uri_folder_to_remove(Uri::parse("vscode-vfs://github/a/web").unwrap()));
+    assert_eq!((named.name.as_str(), named.uri().to_string(false).as_str()), ("Web", "vscode-vfs://github/a/web"));
+    let absent = named_in_workspace(&existing, uri_folder_to_remove(Uri::parse("vscode-vfs://third/a/web").unwrap()));
+    assert_eq!((absent.name.as_str(), absent.uri().to_string(false).as_str()), ("web", "vscode-vfs://third/a/web"));
 }

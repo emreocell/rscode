@@ -29,6 +29,30 @@ pub fn file_folder_to_add(path: PathBuf, name: Option<String>) -> FolderToAdd {
     (WorkspaceFolder::file(without_trailing_separator(path), String::new()), name)
 }
 
+/// The folder `--remove` names, as `file_folder_to_add` makes it but under its basename, the name `--add` gives
+/// (`toWorkspaceFolders`), for the confirmation's text.
+pub fn file_folder_to_remove(path: PathBuf) -> WorkspaceFolder {
+    let path = without_trailing_separator(path);
+    let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
+    WorkspaceFolder::file(path, name)
+}
+
+/// A folder of another scheme `--remove --folder-uri` names, as `file_folder_to_remove` makes it: under the last
+/// segment of its path.
+pub fn uri_folder_to_remove(uri: crate::uri::Uri) -> WorkspaceFolder {
+    let name = uri.path.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned();
+    WorkspaceFolder::new(uri, name)
+}
+
+/// The folder to remove as the workspace has it, with its own name (`confirmRemoveFolders` names the workspace's
+/// folder, a custom name included); a folder the workspace lacks keeps the name it came with.
+pub fn named_in_workspace(existing: &[WorkspaceFolder], folder: WorkspaceFolder) -> WorkspaceFolder {
+    // Identity is the URI's comparison key, the one `remove_workspace_folders` matches by; `fs_path` only stands in for
+    // it between `file` folders, where a scheme or authority cannot differ.
+    let both_local = |have: &WorkspaceFolder| have.local_path().is_some() && folder.local_path().is_some();
+    existing.iter().find(|have| folder_key(have) == folder_key(&folder) || (both_local(have) && have.fs_path() == folder.fs_path())).cloned().unwrap_or(folder)
+}
+
 /// A folder of another scheme to add, without a trailing separator (`removeTrailingPathSeparator`, resources.ts
 /// `hasTrailingPathSeparator`): one `/` off a path longer than `/` whose `fsPath` is not a drive root.
 pub fn uri_folder_to_add(uri: crate::uri::Uri, name: Option<String>) -> FolderToAdd {
@@ -160,7 +184,7 @@ impl Workbench {
     }
 
     /// `removeFolders(folders, { force })`: removing a folder window's folder enters an empty untitled workspace.
-    fn remove_workspace_folders(&mut self, to_remove: &[WorkspaceFolder], force: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_workspace_folders(&mut self, to_remove: &[WorkspaceFolder], force: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !force && let Some(confirmed) = self.confirm_remove_folders(to_remove, window, cx) {
             let to_remove = to_remove.to_vec();
             cx.spawn_in(window, async move |workbench, cx| {
