@@ -1,7 +1,7 @@
 //! The side bar card (sidebarPart.ts) and, with `workbench.activityBar.location` `top` or `bottom`, its compact
 //! activity bar (`.header-or-footer` of paneCompositePart.ts).
 
-use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg};
+use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
 
 use super::Workbench;
 use super::hover::{HoverOptions, HoverPosition};
@@ -149,7 +149,7 @@ impl Workbench {
             SideBarView::Testing => self.styled_icon("beaker", 36., 16., style),
             SideBarView::Contributed(id) => match &self.tree_views.containers.iter().find(|contributed| contributed.id == id).expect("a contributed container").icon {
                 ContainerIcon::Codicon(name) => self.styled_icon(name, 36., 16., style),
-                ContainerIcon::File(path) => div().debug_selector(move || format!("uri-icon-{id}")).size(px(36.)).flex_none().flex().items_center().justify_center().child(style(svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)))),
+                ContainerIcon::File(path) => div().debug_selector(move || format!("uri-icon-{id}")).size(px(36.)).flex_none().flex().items_center().justify_center().child(style(super::view_containers::icon_mask(path).size(px(16.)))),
             },
             _ => self.styled_icon(self.container_codicon(container), 36., 16., style),
         }

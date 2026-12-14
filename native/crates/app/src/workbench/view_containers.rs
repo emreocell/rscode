@@ -4,9 +4,9 @@
 //! `workbench.view.extension.<id>` commands.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px, svg};
+use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Svg, Window, div, px, svg};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -34,6 +34,36 @@ pub(super) struct ViewContainer {
 pub(super) enum ContainerIcon {
     Codicon(String),
     File(PathBuf),
+}
+
+/// paneCompositeBar.ts `toCompositeBarActionItem`: a container's icon file is the CSS `mask` of its action label, so
+/// the label's color shows through the image's alpha, whatever its format. GPUI's svg element draws an SVG's alpha in
+/// its text color but cannot parse a raster image (rscode#448), so a PNG, JPEG, GIF or WebP icon goes in as the
+/// `<image>` of a 24px SVG, centered and scaled to fit as `mask-size` does for a square icon.
+pub(super) fn icon_mask(path: &Path) -> Svg {
+    match raster_icon_svg(path) {
+        Some(data) => svg().data(data.as_bytes()),
+        None => svg().external_path(path.to_string_lossy().into_owned()),
+    }
+}
+
+/// `icon_mask`'s SVG of a raster icon file, `None` for any other file (an SVG).
+fn raster_icon_svg(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+        return None;
+    }
+    let mut href = String::new();
+    for c in path.to_string_lossy().chars() {
+        match c {
+            '&' => href.push_str("&amp;"),
+            '<' => href.push_str("&lt;"),
+            '>' => href.push_str("&gt;"),
+            '"' => href.push_str("&quot;"),
+            c => href.push(c),
+        }
+    }
+    Some(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><image width="24" height="24" href="{href}"/></svg>"#))
 }
 
 /// `registerCustomViewContainers` for the two side bars and the panel, in extension order.
@@ -390,7 +420,7 @@ impl Workbench {
                 (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, inactive),
                 (ContainerIcon::File(path), _) => {
                     let color = if active { self.color("modernActivityBarItem.activeForeground") } else { inactive };
-                    div().w(px(36.)).h(px(36.)).flex().items_center().justify_center().child(svg().external_path(path.to_string_lossy().into_owned()).size(px(24.)).text_color(color))
+                    div().w(px(36.)).h(px(36.)).flex().items_center().justify_center().child(icon_mask(path).size(px(24.)).text_color(color))
                 }
             };
             let title: &'static str = static_id(&container.title);

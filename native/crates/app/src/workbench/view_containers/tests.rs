@@ -611,3 +611,30 @@ fn side_bar_panes_use_the_full_content_height(cx: &mut TestAppContext) {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// rscode#448: paneCompositeBar.ts draws a container's icon file as the CSS mask of its action label, whatever the
+/// image format. GPUI's svg element cannot parse a PNG, so the slot stayed blank; `icon_mask` draws a raster icon as
+/// the `<image>` of an SVG, the label's color where the PNG is opaque.
+#[test]
+fn a_raster_container_icon_is_drawn_as_the_mask_of_its_alpha() {
+    let dir = std::env::temp_dir().join(format!("rscode-raster-icon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The left half opaque, in the color of the issue's Gradle icon, the right half transparent; a name to escape.
+    let png = dir.join("icon & co.png");
+    image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba(if x < 8 { [0x02, 0x30, 0x3a, 0xff] } else { [0; 4] })).save(&png).unwrap();
+    let renderer = gpui::SvgRenderer::new(Arc::new(()));
+    assert!(renderer.render_single_frame(&std::fs::read(&png).unwrap(), 1.).is_err(), "the svg element cannot draw a PNG's own bytes");
+
+    let mask = super::raster_icon_svg(&png).expect("a PNG is a raster icon");
+    let image = renderer.render_single_frame(mask.as_bytes(), 1.).unwrap();
+    let size = image.size(0);
+    let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+    let alpha = |x: usize, y: usize| image.as_bytes(0).unwrap()[(y * width + x) * 4 + 3];
+    assert!(alpha(width / 4, height / 2) > 250, "opaque where the PNG is: {}", alpha(width / 4, height / 2));
+    assert_eq!(alpha(width * 3 / 4, height / 2), 0, "clear where the PNG is");
+    for svg in ["icon.svg", "icon.SVG", "icon"] {
+        assert_eq!(super::raster_icon_svg(&dir.join(svg)), None, "{svg} is drawn from its file");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
