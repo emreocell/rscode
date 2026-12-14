@@ -1629,7 +1629,7 @@ impl Workbench {
                         })),
                     )
                     // testResultsOutput.ts `commonEditorOptions`: `overviewRulerLanes: 0` in a result message's editor.
-                    .when(!in_cell && editor.document().scheme != crate::testing::TEST_DATA_SCHEME && self.call_stack_frame(editor).is_none(), |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
+                    .when(!in_cell && editor.document().scheme != crate::testing::TEST_DATA_SCHEME && self.call_stack_frame(editor).is_none(), |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor, scroll_beyond_last_line).h_full())))
                     .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, drawn.is_none().then_some(group), cx).absolute().inset_0()))
                     // contextmenu.ts: a right press on the scrollbar (MouseTargetType.SCROLLBAR) shows the minimap menu.
                     .child(div().absolute().top_0().bottom_0().right_0().w(px(vertical_scrollbar_width)).on_mouse_down(
@@ -2995,11 +2995,8 @@ impl Workbench {
     /// `editor.scrollBeyondLastLine` with language overrides; false for editors upstream forces off
     /// (peek, walkthrough, comment input, test results, notebook cells, multi-diff).
     pub(super) fn scroll_beyond_last_line(&self, editor: &OpenEditor, in_multi_diff: bool) -> bool {
-        // cellEditorOptions.ts: `scrollBeyondLastLine: false` in a notebook cell.
-        if editor.peek_preview.is_some()
-            || matches!(editor.document().scheme.as_str(), super::walkthrough_part::SNIPPET_SCHEME | super::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME | crate::notebook::CELL_SCHEME)
-            || in_multi_diff
-        {
+        // diffEditorItemTemplate.ts: `scrollBeyondLastLine: false` in a multi diff file's editor.
+        if in_multi_diff || editor.forces_scroll_beyond_off() {
             return false;
         }
         self.editor_option(editor, &SCROLL_BEYOND_LAST_LINE)
@@ -3034,7 +3031,8 @@ impl Workbench {
         })
     }
 
-    fn overview_ruler(&self, editor: &OpenEditor) -> gpui::Canvas<()> {
+    /// `scroll_beyond_last_line`: the text area's, the same flag as `OpenEditor::scroll_height` and the minimap slider.
+    fn overview_ruler(&self, editor: &OpenEditor, scroll_beyond_last_line: bool) -> gpui::Canvas<()> {
         let line_count = editor.view_line_count();
         let [(mut highlight_lines, highlight), (mut read_lines, read_color), (mut write_lines, write_color)] = self.word_highlight_ruler_lines(editor);
         let mut bracket_lines = Vec::new();
@@ -3081,10 +3079,8 @@ impl Workbench {
         for (start, end, ..) in decoration_marks.iter_mut() {
             (*start, *end) = editor.view_lines_of(*start, *end);
         }
-        // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
+        // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
-        // Same effective flag as `Editor::scroll_height` and the minimap slider.
-        let scroll_beyond_last_line = self.scroll_beyond_last_line(editor, in_multi_diff);
         let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         // editorOptions.ts `computeLayout`: the overview ruler is as wide as the vertical scrollbar.

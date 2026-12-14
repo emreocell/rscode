@@ -73,15 +73,17 @@ pub enum VerticalReveal {
 }
 
 impl OpenEditor {
+    /// Whether the editor's widget sets `scrollBeyondLastLine` false whatever the setting: walkThroughPart.ts
+    /// `getEditorOptions`, simpleCommentEditor.ts, referencesWidget.ts, testResultsOutput.ts and cellEditorOptions.ts.
+    /// The one list `scroll_height` and the workbench's `scroll_beyond_last_line` (overview ruler, minimap) share.
+    pub fn forces_scroll_beyond_off(&self) -> bool {
+        self.peek_preview.is_some() || matches!(self.document().scheme.as_str(), crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME | crate::notebook::CELL_SCHEME)
+    }
+
     /// `_getContentHeight` with `scrollBeyondLastLine`, at least the viewport.
     pub fn scroll_height(&self, viewport: Viewport) -> f32 {
         let lines = self.line_top(self.view_line_count(), viewport);
-        // walkThroughPart.ts `getEditorOptions`, simpleCommentEditor.ts, referencesWidget.ts and testResultsOutput.ts set scrollBeyondLastLine false;
-        // the workbench also clears `viewport.scroll_beyond_last_line` for those, notebook cells and multi-diff.
-        if !viewport.scroll_beyond_last_line
-            || self.peek_preview.is_some()
-            || matches!(self.document().scheme.as_str(), crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME | crate::notebook::CELL_SCHEME)
-        {
+        if !viewport.scroll_beyond_last_line || self.forces_scroll_beyond_off() {
             // viewLayout.ts: without scrollBeyondLastLine, add the horizontal scrollbar when it is shown.
             let horizontal = if self.scroll_width(viewport) > viewport.width { viewport.horizontal_scrollbar_height } else { 0. };
             return viewport.height.max(lines + horizontal);
