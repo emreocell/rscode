@@ -854,9 +854,9 @@ impl Workbench {
             if options["pinned"] == true {
                 self.editors.pin(index);
             }
-            // editorGroupView.ts `doOpenEditor`: a preserveFocus open restores its group instead of activating it, so
-            // the group the open came from stays active.
-            if options["preserveFocus"] == true && source != self.editors.id && self.groups_in_grid_order().contains(&source) {
+            // editorGroupFinder.ts `findGroup`: only a Beside (SIDE_GROUP) open leaves the source group active under
+            // preserveFocus; a concrete column activates its target group and it stays active.
+            if options["preserveFocus"] == true && options["position"] == json!(super::webview_panels::SIDE_GROUP) && source != self.editors.id && self.groups_in_grid_order().contains(&source) {
                 self.activate_group(source);
             }
             self.editors_changed(cx);
