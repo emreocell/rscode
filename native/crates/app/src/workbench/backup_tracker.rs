@@ -93,17 +93,27 @@ pub(super) fn backup_home(user_data: &Path, workspace: BackupWorkspace) -> PathB
         // backupMainService.ts `storeWorkspacesMetadata`: `folderUri.toString()`, any scheme.
         BackupWorkspace::Folder { id, folder } => ("folders", json!({ "folderUri": folder.to_string(false) }), id.to_owned()),
         BackupWorkspace::Empty(restored) => {
-            // `createEmptyWorkspaceIdentifier`: `Date.now()` plus up to a second at random.
-            let new_id = || {
-                let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis());
-                (millis + u128::from(rand_below_1000())).to_string()
-            };
-            let folder = restored.or_else(|| backups::empty_window_backups(user_data).into_iter().next()).unwrap_or_else(new_id);
+            let folder = restored.unwrap_or_else(|| empty_window_backup_folder(user_data, None));
             ("emptyWindows", json!({ "backupFolder": folder }), folder)
         }
     };
     backups::register(user_data, key, entry);
     user_data.join("Backups").join(folder)
+}
+
+/// windowsMainService.ts `openInBrowserWindow`: the backup folder of an empty window, known before the window loads
+/// so that its workspace storage is the one of that folder (workspace.ts `toWorkspaceIdentifier`): the restored
+/// window's own, else the first empty window backup of the last session, else a new folder.
+pub(crate) fn empty_window_backup_folder(user_data: &Path, restored: Option<&Path>) -> String {
+    if let Some(name) = restored.and_then(Path::file_name) {
+        return name.to_string_lossy().into_owned();
+    }
+    // `createEmptyWorkspaceIdentifier`: `Date.now()` plus up to a second at random.
+    let new_id = || {
+        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis());
+        (millis + u128::from(rand_below_1000())).to_string()
+    };
+    backups::empty_window_backups(user_data).into_iter().next().unwrap_or_else(new_id)
 }
 
 fn rand_below_1000() -> u32 {

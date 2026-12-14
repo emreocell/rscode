@@ -467,3 +467,29 @@ fn a_folder_registers_its_backups_by_its_uri(cx: &mut TestAppContext) {
     assert_eq!(home, user_data.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::open_uri(vfs))));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// rscode#240: windowsMainService.ts `openInBrowserWindow` picks an empty window's backup folder before the window
+/// loads, so its workspace storage is opened for it: a restored window's own, else the first empty window backup the
+/// last session left, else a new one; `start_backups` then registers that same folder.
+#[gpui::test]
+fn an_empty_window_backs_up_in_the_folder_its_storage_was_opened_for(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let user_data = dir.join("user");
+    assert_eq!(empty_window_backup_folder(&user_data, Some(&user_data.join("Backups/1791315756173"))), "1791315756173");
+    let new = empty_window_backup_folder(&user_data, None);
+    assert!(new.parse::<u128>().is_ok(), "`Date.now()` plus up to a second: {new}");
+    std::fs::create_dir_all(user_data.join("Backups/1700000000000/file")).unwrap();
+    std::fs::write(user_data.join("Backups/1700000000000/file/a"), "file:///a {}\nx").unwrap();
+    backups::register(&user_data, "emptyWindows", json!({ "backupFolder": "1700000000000" }));
+    assert_eq!(empty_window_backup_folder(&user_data, None), "1700000000000", "the last session's empty window backup");
+
+    let theme = load_theme(&[scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, Path::new(env!("VSCODE_SRC")).to_path_buf(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let folder = empty_window_backup_folder(&user_data, Some(&user_data.join("Backups/1791315756173")));
+    workbench.update_in(cx, |workbench, window, cx| workbench.start_backups(&user_data, Some(user_data.join("Backups").join(&folder)), window, cx));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.lifecycle.backups.home, Some(user_data.join("Backups/1791315756173"))));
+    let workspaces: Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("Backups/workspaces.json")).unwrap()).unwrap();
+    assert_eq!(workspaces["emptyWindows"], json!([{ "backupFolder": "1700000000000" }, { "backupFolder": "1791315756173" }]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
