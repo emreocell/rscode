@@ -446,7 +446,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // development window, which has no backups, keeps the fixed `ext-dev` one.
     let empty_window = workspace.is_none().then(|| match development {
         Some(_) => "ext-dev".to_owned(),
-        None => workbench::empty_window_backup_folder(&user_data, backup_folder.as_deref()),
+        None => workbench::empty_window_backup_folder(&user_data, backup_folder.as_deref(), &workbench::backup_folders_in_use(cx)),
     });
     let storage = match extension_tests {
         true => MainThreadStorage::in_memory(),
@@ -630,8 +630,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.watch_comment_reply_blur(window, cx);
                 workbench.show_trust_modal_on_start(window, cx);
                 workbench.restore_notebook_editors(window, cx);
-                // The backup folder the workspace storage was opened for.
-                let backup_folder = empty_window.filter(|_| development.is_none()).map(|folder| user_data.join("Backups").join(folder)).or(backup_folder);
+                let backup_folder = empty_window.map(|folder| user_data.join("Backups").join(folder));
                 workbench.start_backups(&user_data, backup_folder, window, cx);
                 perf::mark("code/willRestoreEditors");
                 let resolver_cache = workbench.take_editor_resolver_cache();
