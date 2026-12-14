@@ -620,3 +620,28 @@ fn a_moved_custom_text_editor_keeps_the_messages_posted_before_its_new_webview_l
     assert!(matches!(posted, Outcome::Ready(Ok(Value::Bool(true)))));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// apiCommands.ts `vscode.openWith` passes its view column to `_workbench.openWith`, and editorResolverService.ts
+/// opens the custom document in the group `findGroup` picks for it: LaTeX Workshop opens its PDF beside the source
+/// with `preserveFocus`, which leaves the source's group active (rscode#371).
+#[gpui::test]
+fn open_with_a_column_opens_a_custom_document_in_that_group(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("folder/b.txt"), true, window, cx));
+    cx.run_until_parked();
+    let source = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    let args = vec![resource(&dir), json!(VIEW_TYPE), json!([1, { "preserveFocus": true }])];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openWith", args, window, cx)));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let groups = workbench.groups_in_grid_order();
+        let schemes = |group| workbench.editors.group_tabs(group).0.iter().map(|editor| editor.document().scheme.clone()).collect::<Vec<_>>();
+        assert_eq!(groups.len(), 2, "the second column is a new group");
+        assert_eq!((schemes(groups[0]), schemes(groups[1])), (vec!["file".to_owned()], vec![WEBVIEW_PANEL_SCHEME.to_owned()]));
+        assert_eq!(workbench.editors.id, source, "preserveFocus leaves the source's group active");
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
