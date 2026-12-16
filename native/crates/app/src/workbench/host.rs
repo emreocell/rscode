@@ -319,9 +319,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         removed_in_window = true;
         drop(handle.update(cx, |workbench, window, cx| {
             let existing = workbench.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
-            let files = folders_to_remove.into_iter().map(super::workspace_editing::file_folder_to_remove);
-            let uris = folder_uris_to_remove.into_iter().map(super::workspace_editing::uri_folder_to_remove);
-            let to_remove: Vec<_> = files.chain(uris).map(|folder| super::workspace_editing::named_in_workspace(&existing, folder)).collect();
+            let to_remove = super::workspace_editing::workspace_folders_to_remove(&existing, folders_to_remove, folder_uris_to_remove);
             workbench.remove_workspace_folders(&to_remove, false, window, cx);
             window.activate_window();
         }));
@@ -336,7 +334,8 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     }
     if parsed.positional.is_empty() {
         let in_new_window = new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
-        match last_active.filter(|_| !in_new_window) {
+        // `--remove --folder-uri .. --wait`: the marker goes to the window the folders left, not to a new empty one.
+        match last_active.filter(|_| removed_in_window || !in_new_window) {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(files, None, window, cx);
                 window.activate_window();
@@ -369,7 +368,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         _ => from_dock,
     };
     // `--wait` waits on the window the folders left, not on a new empty one: a marker alone goes there.
-    let files_in_new_window = files_in_new_window && !(removed_in_window && files.open.is_empty() && files.diff.is_empty() && files.merge.is_empty());
+    let files_in_new_window = files_in_new_window && !(removed_in_window && files.is_empty());
     let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
     for (index, path) in workspaces.into_iter().enumerate() {
         let reuse = index == 0 && !folder_in_new_window;

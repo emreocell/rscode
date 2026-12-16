@@ -29,28 +29,14 @@ pub fn file_folder_to_add(path: PathBuf, name: Option<String>) -> FolderToAdd {
     (WorkspaceFolder::file(without_trailing_separator(path), String::new()), name)
 }
 
-/// The folder `--remove` names, as `file_folder_to_add` makes it but under its basename, the name `--add` gives
-/// (`toWorkspaceFolders`), for the confirmation's text.
-pub fn file_folder_to_remove(path: PathBuf) -> WorkspaceFolder {
-    let path = without_trailing_separator(path);
-    let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
-    WorkspaceFolder::file(path, name)
-}
-
-/// A folder of another scheme `--remove --folder-uri` names, as `file_folder_to_remove` makes it: under the last
-/// segment of its path.
-pub fn uri_folder_to_remove(uri: crate::uri::Uri) -> WorkspaceFolder {
-    let name = uri.path.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned();
-    WorkspaceFolder::new(uri, name)
-}
-
-/// The folder to remove as the workspace has it, with its own name (`confirmRemoveFolders` names the workspace's
-/// folder, a custom name included); a folder the workspace lacks keeps the name it came with.
-pub fn named_in_workspace(existing: &[WorkspaceFolder], folder: WorkspaceFolder) -> WorkspaceFolder {
-    // Identity is the URI's comparison key, the one `remove_workspace_folders` matches by; `fs_path` only stands in for
-    // it between `file` folders, where a scheme or authority cannot differ.
-    let both_local = |have: &WorkspaceFolder| have.local_path().is_some() && folder.local_path().is_some();
-    existing.iter().find(|have| folder_key(have) == folder_key(&folder) || (both_local(have) && have.fs_path() == folder.fs_path())).cloned().unwrap_or(folder)
+/// The workspace's own folders that `--remove` names by path or `--folder-uri`, matched by the URI's comparison key
+/// as `remove_workspace_folders` matches them, so the confirmation names each as the workspace does
+/// (`confirmRemoveFolders`, a custom name included). A folder the workspace lacks is left out: removing it changes nothing.
+pub fn workspace_folders_to_remove(existing: &[WorkspaceFolder], paths: Vec<PathBuf>, uris: Vec<crate::uri::Uri>) -> Vec<WorkspaceFolder> {
+    let files = paths.into_iter().map(|path| file_folder_to_add(path, None).0);
+    let uris = uris.into_iter().map(|uri| WorkspaceFolder::new(uri, String::new()));
+    let keys: Vec<String> = files.chain(uris).map(|folder| folder_key(&folder)).collect();
+    existing.iter().filter(|have| keys.contains(&folder_key(have))).cloned().collect()
 }
 
 /// A folder of another scheme to add, without a trailing separator (`removeTrailingPathSeparator`, resources.ts
