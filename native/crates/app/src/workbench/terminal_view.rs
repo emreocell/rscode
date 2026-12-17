@@ -123,6 +123,8 @@ pub struct TerminalView {
     pub(super) initial_hint_dismissed: std::collections::HashSet<u32>,
     /// Where the title's "..." painted, the anchor of its menu.
     more_actions_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// Per instance holding a frame for synchronized output (DEC mode 2026), the repaint when the hold times out.
+    synchronized_output_repaints: HashMap<u32, gpui::Task<()>>,
 }
 
 #[derive(Default)]
@@ -248,6 +250,7 @@ impl TerminalView {
             extension_links: Default::default(),
             initial_hint_dismissed: Default::default(),
             more_actions_bounds: Default::default(),
+            synchronized_output_repaints: HashMap::new(),
         }
     }
 
@@ -1011,6 +1014,23 @@ impl Workbench {
     }
 
     fn redraw_terminal_output(&mut self, id: u32, redraw_all: bool, cx: &mut Context<Self>) {
+        // A frame held for synchronized output shows the screen once it times out with no more output.
+        match self.terminal_view.instance(id).and_then(|instance| instance.term.synchronized_output_deadline()) {
+            Some(deadline) => {
+                let delay = deadline.saturating_duration_since(std::time::Instant::now());
+                let repaint = cx.spawn(async move |workbench, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.terminal_view.synchronized_output_repaints.remove(&id);
+                        workbench.notify_terminal_parts(id, cx);
+                    });
+                });
+                self.terminal_view.synchronized_output_repaints.insert(id, repaint);
+            }
+            None => {
+                self.terminal_view.synchronized_output_repaints.remove(&id);
+            }
+        }
         // xterm.js draws its own canvas: plain output changes the terminal alone. A task's output feeds its problem
         // matchers (Problems, the status bar), a command's start or end its decorations and the host, a
         // notification sequence a toast.

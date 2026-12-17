@@ -8,6 +8,7 @@ mod selection;
 
 use std::cell::RefCell;
 use std::ops::{Add, AddAssign, Index, Sub, SubAssign};
+use std::time::{Duration, Instant};
 
 use libghostty_vt::effect::{self, ConformanceLevel, DeviceAttributeFeature, DeviceAttributes, DeviceType, PrimaryDeviceAttributes, SecondaryDeviceAttributes, TertiaryDeviceAttributes};
 use libghostty_vt::grid_ref::{GridRef, TrackedGridRef};
@@ -213,7 +214,7 @@ impl Cell {
 }
 
 /// A line's cells, read from the terminal at one moment.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row(Vec<Cell>);
 
 impl Row {
@@ -272,6 +273,8 @@ impl TermMode {
     pub const FOCUS_IN_OUT: TermMode = TermMode(1 << 9);
     /// DECTCEM (`?25`)
     pub const SHOW_CURSOR: TermMode = TermMode(1 << 10);
+    /// `?2026`: synchronized output, the program draws a frame that shows once it ends the mode.
+    pub const SYNCHRONIZED_OUTPUT: TermMode = TermMode(1 << 11);
 
     pub fn contains(self, other: TermMode) -> bool {
         self.0 & other.0 == other.0
@@ -369,6 +372,38 @@ pub struct Effects {
 struct Handler {
     effects: Effects,
     size: SizeReportSize,
+    /// The viewport copy the paint path and the cursor style read, here for the render hold to update: render states
+    /// take the terminal's dirty rows, so a second one would read rows the first already took as unchanged.
+    render: RefCell<Render>,
+    hold: Option<HeldFrame>,
+}
+
+/// termio/Thread.zig `sync_reset_ms`: a program that never ends synchronized output gets its screen shown after this.
+const SYNCHRONIZED_OUTPUT_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// The viewport when a render hold began: renderer/generic.zig's `updateFrame` keeps drawing the last frame while
+/// synchronized output (DEC mode 2026) is on, so a clear and a half-drawn redraw never show.
+struct HeldFrame {
+    rows: Vec<Row>,
+    cursor: Point,
+    cursor_style: CursorStyle,
+    until: Instant,
+}
+
+/// libghostty-vt's render hold: called from inside `vt_write` where the program sets mode 2026, before the bytes
+/// after it are parsed, so the terminal holds the frame to keep; and again where the hold ends (the mode reset, RIS,
+/// a resize). An `extern "C"` callback, where a panic aborts: a frame that can't be read is not held.
+impl effect::OnRenderHold for Handler {
+    fn on_render_hold(&mut self, terminal: &Terminal<'_>, held: bool) {
+        self.hold = held.then(|| capture_frame(self.render.get_mut(), terminal).ok()).flatten();
+    }
+}
+
+fn capture_frame(render: &mut Render, raw: &Terminal<'_>) -> Result<HeldFrame, libghostty_vt::Error> {
+    let rows = read_viewport_rows(render, raw)?;
+    let cursor_style = read_cursor_style(render, raw)?;
+    let cursor = Point::new(Line(raw.cursor_y()? as i32), Column(raw.cursor_x()? as usize));
+    Ok(HeldFrame { rows, cursor, cursor_style, until: Instant::now() + SYNCHRONIZED_OUTPUT_TIMEOUT })
 }
 
 impl effect::OnPtyWrite for Handler {
@@ -427,7 +462,6 @@ struct Render {
 
 pub struct Term {
     selection: Option<selection::Selection>,
-    render: RefCell<Render>,
     raw: Terminal<'static>,
     config: Config,
     default_colors: Option<DefaultColors>,
@@ -437,20 +471,26 @@ impl Term {
     pub fn new(cols: u16, rows: u16, config: Config) -> Term {
         let mut raw = Terminal::new(cols.max(1), rows.max(1)).unwrap();
         let size = SizeReportSize { rows, columns: cols, cell_width: 0, cell_height: 0 };
-        raw.register_effects(Handler { effects: Effects::default(), size })
+        let render = Render { state: RenderState::new().unwrap(), rows: RowIterator::new().unwrap(), cells: CellIterator::new().unwrap() };
+        raw.register_effects(Handler { effects: Effects::default(), size, render: RefCell::new(render), hold: None })
             .and_then(|effects| effects.with_on_pty_write())
             .and_then(|effects| effects.with_on_bell())
             .and_then(|effects| effects.with_on_title_changed())
             .and_then(|effects| effects.with_on_size())
             .and_then(|effects| effects.with_on_device_attributes())
             .and_then(|effects| effects.with_on_xtversion())
+            .and_then(|effects| effects.with_on_render_hold())
             .unwrap();
         raw.set_scrollback_max_bytes(Some(usize::MAX)).unwrap();
-        let render = Render { state: RenderState::new().unwrap(), rows: RowIterator::new().unwrap(), cells: CellIterator::new().unwrap() };
-        let mut term = Term { selection: None, render: RefCell::new(render), raw, config: Config::default(), default_colors: None };
+        let mut term = Term { selection: None, raw, config: Config::default(), default_colors: None };
         term.apply_config(&config);
         term.config = config;
         term
+    }
+
+    /// The paint path's render state, kept by the handler.
+    fn render(&self) -> std::cell::RefMut<'_, Render> {
+        self.raw.effect_handler::<Handler>().unwrap().render.borrow_mut()
     }
 
     fn handler(&mut self) -> &mut Handler {
@@ -518,14 +558,33 @@ impl Term {
         ColorOverrides(overrides)
     }
 
-    /// Parses the program's output.
+    /// Parses the program's output. A render hold that timed out ends first, so a new `CSI ? 2026 h` starts another.
     pub fn advance(&mut self, bytes: &[u8]) {
+        if self.handler().hold.as_ref().is_some_and(|held| Instant::now() >= held.until) {
+            self.end_render_hold();
+        }
         let screen = self.active_screen();
         self.raw.vt_write(bytes);
         // xterm.js clears the selection when the other buffer activates.
         if self.active_screen() != screen {
             self.selection = None;
         }
+    }
+
+    /// The guide's timeout: the mode reset (which calls no handler) and the frame dropped.
+    fn end_render_hold(&mut self) {
+        self.raw.set_mode(Mode::new(2026, Kind::Dec), false).unwrap();
+        self.handler().hold = None;
+    }
+
+    /// The frame a render hold keeps on screen, until it times out.
+    fn held_frame(&self) -> Option<&HeldFrame> {
+        self.raw.effect_handler::<Handler>().unwrap().hold.as_ref().filter(|held| Instant::now() < held.until)
+    }
+
+    /// When the held frame times out, for a repaint then: the screen shows as it is, finished or not.
+    pub fn synchronized_output_deadline(&self) -> Option<Instant> {
+        self.held_frame().map(|held| held.until)
     }
 
     fn active_screen(&self) -> Screen {
@@ -603,6 +662,7 @@ impl Term {
             (1005, TermMode::UTF8_MOUSE),
             (1004, TermMode::FOCUS_IN_OUT),
             (25, TermMode::SHOW_CURSOR),
+            (2026, TermMode::SYNCHRONIZED_OUTPUT),
         ];
         let mut mode = TermMode::default();
         for (number, flag) in modes {
@@ -628,19 +688,18 @@ impl Term {
         cell
     }
 
-    /// The cursor's shape and blinking as DECSCUSR and the defaults set it; `Hidden` while DECTCEM hides it.
+    /// The cursor of the frame the viewport shows: a render hold's, else `cursor`'s.
+    pub fn viewport_cursor(&self) -> Point {
+        self.held_frame().map_or_else(|| self.cursor().point, |held| held.cursor)
+    }
+
+    /// The cursor's shape and blinking as DECSCUSR and the defaults set it; `Hidden` while DECTCEM hides it; a render
+    /// hold's while one keeps its frame.
     pub fn cursor_style(&self) -> CursorStyle {
-        let mut render = self.render.borrow_mut();
-        let snapshot = render.state.update(&self.raw).unwrap();
-        let blinking = snapshot.cursor_blinking().unwrap();
-        let shape = match snapshot.cursor_visual_style().unwrap() {
-            _ if !snapshot.cursor_visible().unwrap() => CursorShape::Hidden,
-            GhosttyCursorStyle::Bar => CursorShape::Beam,
-            GhosttyCursorStyle::Underline => CursorShape::Underline,
-            GhosttyCursorStyle::BlockHollow => CursorShape::HollowBlock,
-            _ => CursorShape::Block,
-        };
-        CursorStyle { shape, blinking }
+        match self.held_frame() {
+            Some(held) => held.cursor_style,
+            None => read_cursor_style(&mut self.render(), &self.raw).unwrap(),
+        }
     }
 
     /// The viewport's distance from the bottom, in lines.
@@ -650,6 +709,10 @@ impl Term {
     }
 
     pub fn scroll_display(&mut self, scroll: Scroll) {
+        // Scrolling shows other lines than the held frame's: live content wins, as the render hold guide allows.
+        if self.handler().hold.is_some() {
+            self.end_render_hold();
+        }
         let page = self.screen_lines() as isize;
         let viewport = match scroll {
             Scroll::Delta(lines) => ScrollViewport::Delta(-(lines as isize)),
@@ -715,49 +778,12 @@ impl Term {
     }
 
     /// The viewport's rows, top to bottom, from the render state: one call reads a row's raw cells, where `row`
-    /// resolves a grid reference per cell.
+    /// resolves a grid reference per cell. A render hold's rows while one keeps its frame.
     pub fn viewport_rows(&self) -> Vec<Row> {
-        let mut render = self.render.borrow_mut();
-        let Render { state, rows, cells } = &mut *render;
-        let snapshot = state.update(&self.raw).unwrap();
-        let mut iteration = rows.update(&snapshot).unwrap();
-        let mut viewport = Vec::with_capacity(self.screen_lines());
-        while let Some(row) = iteration.next() {
-            let mut cell_iteration = cells.update(row).unwrap();
-            // Style ids index the row's page, so they are cached per row.
-            let mut styles: Vec<(libghostty_vt::style::Id, Style)> = Vec::new();
-            let mut line = Vec::with_capacity(self.columns());
-            for (x, raw) in row.cells_raw().unwrap().enumerate() {
-                let fields = cell_fields(raw);
-                let style = match fields.style {
-                    Some(id) => match styles.iter().find(|(cached, _)| *cached == id) {
-                        Some((_, style)) => *style,
-                        None => {
-                            cell_iteration.select(x as u16).unwrap();
-                            let style = cell_iteration.style().unwrap();
-                            styles.push((id, style));
-                            style
-                        }
-                    },
-                    None => Style::default(),
-                };
-                let graphemes = match fields.tag {
-                    CellContentTag::CodepointGrapheme => {
-                        cell_iteration.select(x as u16).unwrap();
-                        cell_iteration.graphemes().unwrap()
-                    }
-                    _ => Vec::new(),
-                };
-                line.push(make_cell(raw, &fields, &style, graphemes));
-            }
-            if row.raw_row().unwrap().is_wrapped().unwrap()
-                && let Some(last) = line.last_mut()
-            {
-                last.flags.insert(Flags::WRAPLINE);
-            }
-            viewport.push(Row(line));
+        match self.held_frame() {
+            Some(held) => held.rows.clone(),
+            None => read_viewport_rows(&mut self.render(), &self.raw).unwrap(),
         }
-        viewport
     }
 
     /// A ref that follows `point`'s cell as output scrolls it up; `None` once the scrollback drops the cell.
@@ -777,6 +803,65 @@ impl Term {
     pub fn title(&self) -> String {
         String::from_utf8_lossy(self.raw.title().unwrap()).into_owned()
     }
+}
+
+/// `Term::cursor_style` from `render` updated from `raw`.
+fn read_cursor_style(render: &mut Render, raw: &Terminal<'_>) -> Result<CursorStyle, libghostty_vt::Error> {
+    let snapshot = render.state.update(raw)?;
+    let blinking = snapshot.cursor_blinking()?;
+    let shape = match snapshot.cursor_visual_style()? {
+        _ if !snapshot.cursor_visible()? => CursorShape::Hidden,
+        GhosttyCursorStyle::Bar => CursorShape::Beam,
+        GhosttyCursorStyle::Underline => CursorShape::Underline,
+        GhosttyCursorStyle::BlockHollow => CursorShape::HollowBlock,
+        _ => CursorShape::Block,
+    };
+    Ok(CursorStyle { shape, blinking })
+}
+
+/// `Term::viewport_rows` from `render` updated from `raw`.
+fn read_viewport_rows(render: &mut Render, raw: &Terminal<'_>) -> Result<Vec<Row>, libghostty_vt::Error> {
+    let Render { state, rows, cells } = render;
+    let snapshot = state.update(raw)?;
+    let mut iteration = rows.update(&snapshot)?;
+    let columns = raw.cols()? as usize;
+    let mut viewport = Vec::with_capacity(raw.rows()? as usize);
+    while let Some(row) = iteration.next() {
+        let mut cell_iteration = cells.update(row)?;
+        // Style ids index the row's page, so they are cached per row.
+        let mut styles: Vec<(libghostty_vt::style::Id, Style)> = Vec::new();
+        let mut line = Vec::with_capacity(columns);
+        for (x, raw) in row.cells_raw()?.enumerate() {
+            let fields = cell_fields(raw);
+            let style = match fields.style {
+                Some(id) => match styles.iter().find(|(cached, _)| *cached == id) {
+                    Some((_, style)) => *style,
+                    None => {
+                        cell_iteration.select(x as u16)?;
+                        let style = cell_iteration.style()?;
+                        styles.push((id, style));
+                        style
+                    }
+                },
+                None => Style::default(),
+            };
+            let graphemes = match fields.tag {
+                CellContentTag::CodepointGrapheme => {
+                    cell_iteration.select(x as u16)?;
+                    cell_iteration.graphemes()?
+                }
+                _ => Vec::new(),
+            };
+            line.push(make_cell(raw, &fields, &style, graphemes));
+        }
+        if row.raw_row()?.is_wrapped()?
+            && let Some(last) = line.last_mut()
+        {
+            last.flags.insert(Flags::WRAPLINE);
+        }
+        viewport.push(Row(line));
+    }
+    Ok(viewport)
 }
 
 use TrackedGridRef as TrackedPoint;

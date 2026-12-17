@@ -130,3 +130,68 @@ fn osc_colors_override_the_defaults() {
     assert_eq!(overrides[256], None);
     assert!(String::from_utf8(term.take_effects().pty_write).unwrap().starts_with("\x1b]10;rgb:0101/0101/0101"));
 }
+
+fn viewport_text(term: &Term, row: usize) -> String {
+    term.viewport_rows()[row].iter().map(|cell| cell.c).collect::<String>().trim_end().to_owned()
+}
+
+/// DEC mode 2026: from `CSI ? 2026 h` to `CSI ? 2026 l` the viewport keeps the frame shown before it (libghostty-vt's
+/// render hold), as Ghostty's renderer does, so a clear and a half-drawn redraw never show; the screen takes the output.
+#[test]
+fn synchronized_output_holds_the_last_frame_until_it_ends() {
+    let mut term = term(20, 3);
+    term.advance(b"old frame");
+    assert_eq!(viewport_text(&term, 0), "old frame");
+
+    // The program clears and starts its next frame, and the read ends before the frame does.
+    term.advance(b"\x1b[?2026h\x1b[2J\x1b[Hnew fr");
+    assert!(term.mode().contains(TermMode::SYNCHRONIZED_OUTPUT));
+    assert_eq!(text(&term, 0), "new fr", "the screen took the output");
+    assert_eq!(viewport_text(&term, 0), "old frame", "the viewport still shows the last frame");
+    assert_eq!(term.viewport_cursor(), Point::new(Line(0), Column(9)));
+    assert!(term.synchronized_output_deadline().is_some());
+
+    // More of the frame; a start during the hold changes nothing.
+    term.advance(b"\x1b[?2026hame");
+    assert_eq!(viewport_text(&term, 0), "old frame");
+
+    term.advance(b"\x1b[?2026l");
+    assert!(!term.mode().contains(TermMode::SYNCHRONIZED_OUTPUT));
+    assert_eq!(viewport_text(&term, 0), "new frame");
+    assert_eq!(term.viewport_cursor(), Point::new(Line(0), Column(9)));
+    assert_eq!(term.synchronized_output_deadline(), None);
+}
+
+/// A frame started and ended in one read shows whole; output before a start is part of the held frame.
+#[test]
+fn synchronized_output_within_one_read_shows_the_finished_frame() {
+    let mut term = term(20, 3);
+    term.advance(b"\x1b[?2026hone\x1b[?2026l");
+    assert_eq!(viewport_text(&term, 0), "one");
+    assert_eq!(term.synchronized_output_deadline(), None);
+
+    term.advance(b"\r\x1b[Ktwo\x1b[?2026h\x1b[2J\x1b[Hthr");
+    assert_eq!(viewport_text(&term, 0), "two", "the frame finished before the start is the one held");
+}
+
+/// termio/Thread.zig `sync_reset_ms`: a program that never ends synchronized output shows its screen once the hold
+/// times out; a resize drops the hold, whose rows have the old size.
+#[test]
+fn a_held_frame_times_out_and_a_resize_drops_it() {
+    let mut term = term(20, 3);
+    term.advance(b"old\x1b[?2026h\x1b[2J\x1b[Hnew");
+    assert_eq!(viewport_text(&term, 0), "old");
+    let deadline = term.synchronized_output_deadline().expect("the frame is held");
+    assert!(deadline > Instant::now() + Duration::from_millis(900) && deadline <= Instant::now() + SYNCHRONIZED_OUTPUT_TIMEOUT);
+    term.handler().hold.as_mut().unwrap().until = Instant::now();
+    assert_eq!(viewport_text(&term, 0), "new");
+    assert_eq!(term.synchronized_output_deadline(), None);
+
+    // The next output ends the timed-out hold, so its start holds the frame shown then.
+    term.advance(b"\x1b[?2026h\x1b[2J\x1b[Hnewer");
+    assert_eq!(viewport_text(&term, 0), "new");
+
+    term.resize(10, 2);
+    assert_eq!(term.viewport_rows().len(), 2);
+    assert_eq!(viewport_text(&term, 0), "newer");
+}
