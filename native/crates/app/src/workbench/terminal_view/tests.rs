@@ -535,3 +535,76 @@ fn localized_terminal_actions_keep_the_terminal_title(cx: &mut gpui::TestAppCont
         assert_eq!(input.input_box.value, title);
     });
 }
+
+/// terminalView.ts's New Terminal dropdown (`getTerminalActionBarArgs`): the chevron beside + opens a menu, not the
+/// profile picker, with New Terminal, New Terminal Window and Split Terminal, one item per configured profile (the
+/// default one `{0} (Default)`), Split Terminal with Profile, then `TerminalNewDropdownContext`; a profile item creates
+/// that profile and its Split Terminal with Profile item splits the active terminal with it.
+#[gpui::test]
+fn the_new_terminal_chevron_opens_the_dropdown_menu_of_profiles(cx: &mut gpui::TestAppContext) {
+    use crate::menus::MenuAction;
+    use gpui::{Modifiers, MouseButton};
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    let shell = if cfg!(windows) { format!("{}\\System32\\cmd.exe", std::env::var("windir").unwrap()) } else { "/bin/cat".to_owned() };
+    workbench.update(cx, |workbench, _| {
+        let mut settings = workbench.settings.lock().unwrap();
+        let profiles = serde_json::json!({ "Named": { "path": shell } });
+        settings.update_value_derived(&crate::terminal::profiles::setting("profiles"), Some(&profiles)).unwrap();
+        settings.update_value_derived(&crate::terminal::profiles::setting("defaultProfile"), Some(&serde_json::json!("Named"))).unwrap();
+    });
+    cx.run_until_parked();
+
+    let chevron = cx.debug_bounds("terminal-new-profile").expect("the panel title shows the chevron").center();
+    cx.simulate_mouse_down(chevron, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(chevron, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    let (titles, split_titles, named) = workbench.update(cx, |workbench, _| {
+        assert!(workbench.quick_inputs.find_id(|owner| matches!(owner, crate::main_thread_quick_open::Owner::Terminal(super::TerminalInput::Profiles { .. }))).is_none(), "no profile picker");
+        let actions = &workbench.context_menu.as_ref().expect("the chevron opens a menu").levels[0].actions;
+        let titles: Vec<String> = actions.iter().map(title_of).collect();
+        let split = actions.iter().find_map(|action| match action {
+            MenuAction::Submenu { title, actions, .. } if title == "Split Terminal with Profile" => Some(actions.iter().map(title_of).collect::<Vec<_>>()),
+            _ => None,
+        });
+        let named = titles.iter().position(|title| title == "Named (Default)").expect("the default profile has an item");
+        (titles, split.expect("the dropdown has the Split Terminal with Profile submenu"), named)
+    });
+    fn title_of(action: &MenuAction) -> String {
+        match action {
+            MenuAction::Command { title, .. } | MenuAction::Submenu { title, .. } => title.clone(),
+            MenuAction::Separator => "-".to_owned(),
+        }
+    }
+    assert_eq!(titles[..4], ["New Terminal", "New Terminal Window", "Split Terminal", "-"]);
+    assert!(split_titles.contains(&"Named (Default)".to_owned()), "{split_titles:?}");
+    let configure = titles.iter().position(|title| title == "Select Default Profile").expect("TerminalNewDropdownContext follows the profiles");
+    assert!(named < configure && titles[configure - 1] == "-", "{titles:?}");
+
+    // The profile item creates the named profile in the panel, beside the first terminal in its own group.
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_context_menu_item(0, named, false, window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        assert!(workbench.context_menu.is_none());
+        assert_eq!(workbench.terminal_view.instances.len(), 2);
+        assert_eq!(workbench.terminal_view.groups.len(), 2, "a new group, not a split");
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.executable, Path::new(&shell));
+    });
+
+    // Split Terminal with Profile > Named splits the active terminal with the profile.
+    workbench.update_in(cx, |workbench, window, cx| {
+        let context = workbench.key_context(window);
+        let actions = workbench.terminal_new_dropdown_actions(false, &context);
+        let Some(MenuAction::Submenu { actions: split, .. }) = actions.iter().find(|action| matches!(action, MenuAction::Submenu { .. })) else { panic!("no submenu") };
+        let MenuAction::Command { id, .. } = split.iter().find(|action| title_of(action) == "Named (Default)").unwrap() else { panic!() };
+        workbench.execute_command(id, Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        assert_eq!(workbench.terminal_view.instances.len(), 3);
+        assert_eq!(workbench.terminal_view.groups.len(), 2, "split into the active group");
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.executable, Path::new(&shell));
+    });
+}

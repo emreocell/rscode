@@ -199,6 +199,9 @@ pub enum MenuId {
     WebviewContext,
     /// suggest.ts `suggestWidgetStatusbarMenu`.
     SuggestWidgetStatusBar,
+    /// `MenuId.TerminalNewDropdownContext`: the end of the New Terminal dropdown (terminalMenus.ts
+    /// `getTerminalActionBarArgs`).
+    TerminalNewDropdownContext,
     TerminalEditorInstanceContext,
     TerminalInstanceContext,
     TerminalTabContext,
@@ -681,6 +684,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     // markers.contribution.ts: Problems before Output in the panel group.
     (MenuId::MenubarViewMenu, None, "workbench.actions.view.problems", "&&Problems", "5_panel", 0., None, None),
     (MenuId::MenubarViewMenu, None, "workbench.action.output.toggleOutput", "&&Output", "5_panel", 1., Some("workbench.panel.output.active"), None),
+    // terminalMenus.ts: the TerminalNewDropdownContext items of the commands the port has (Configure Terminal Settings
+    // waits for `workbench.action.terminal.openSettings`).
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.terminal.selectDefaultShell", "Select Default Profile", "3_configure", 0., None, None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.tasks.runTask", "Run Task...", "4_tasks", 1., Some(TASK_EXECUTION_SUPPORTED), None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.tasks.configureTaskRunner", "Configure Tasks...", "4_tasks", 2., Some(TASK_EXECUTION_SUPPORTED), None),
     // terminalMenus.ts: the TerminalEditorInstanceContext items of the commands the port has.
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.split", "Split Terminal", "1_create", 0., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.new", "New Terminal", "1_create", 0., None, None),
