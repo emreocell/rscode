@@ -78,6 +78,14 @@ pub(super) const TAB_ACTIONS: &str = "editor-tab-actions";
 /// The group title's editor actions toolbar (editorTabsControl.ts `createEditorActionsToolBar`).
 pub(super) const EDITOR_ACTIONS: &str = "editor-actions";
 
+/// `Verbosity` of `EditorInput.getDescription`.
+#[derive(Clone, Copy, PartialEq)]
+enum Verbosity {
+    Short,
+    Medium,
+    Long,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum TabRow {
     /// The strip connected to the editor; its first tab meets the part's rounded corner. The active tab's fill is
@@ -408,31 +416,93 @@ impl Workbench {
             }))
     }
 
-    /// singleEditorTabsControl.ts `getVerbosity` over `workbench.editor.labelFormat`: the folder of a file, short as
-    /// its name, medium as the workspace relative path, long as the whole path; an untitled editor's path.
+    /// singleEditorTabsControl.ts `getVerbosity` over `workbench.editor.labelFormat`: the editor's description, short
+    /// with `short`, long with `long`, medium otherwise.
     fn single_tab_description(&self, tab: &OpenEditor) -> Option<String> {
+        let verbosity = match self.setting("workbench.editor.labelFormat").as_str() {
+            Some("short") => Verbosity::Short,
+            Some("long") => Verbosity::Long,
+            _ => Verbosity::Medium,
+        };
+        self.editor_description(tab, verbosity).filter(|description| !description.is_empty())
+    }
+
+    /// `EditorInput.getDescription(verbosity)`: the folder of a file (fileEditorInput.ts), short as its name, medium as
+    /// the workspace relative path, long as the whole path; an untitled editor's path where it differs from its name.
+    /// An empty string is a description too: a file at the root of the only workspace folder has one.
+    fn editor_description(&self, tab: &OpenEditor, verbosity: Verbosity) -> Option<String> {
         if tab.document().scheme != "file" || self.editors.diffs.contains_key(&tab.model_id) {
             return self.untitled_description(tab);
         }
         let document = tab.document();
         let parent = document.path.parent()?;
-        let folders = self.workspace_folders();
-        let description = match self.setting("workbench.editor.labelFormat").as_str() {
-            Some("short") => parent.file_name()?.to_string_lossy().into_owned(),
-            Some("long") => self.tildify(parent),
-            _ => match folders.iter().find(|folder| parent.starts_with(folder)) {
-                Some(folder) => {
-                    let relative = parent.strip_prefix(folder).ok()?.to_string_lossy().into_owned();
-                    match (folders.len() > 1, relative.is_empty()) {
-                        (true, true) => folder.file_name()?.to_string_lossy().into_owned(),
-                        (true, false) => format!("{} \u{2022} {relative}", folder.file_name()?.to_string_lossy()),
-                        (false, _) => relative,
+        Some(match verbosity {
+            Verbosity::Short => parent.file_name()?.to_string_lossy().into_owned(),
+            Verbosity::Long => self.tildify(parent),
+            Verbosity::Medium => {
+                let folders = self.workspace_folders();
+                match folders.iter().find(|folder| parent.starts_with(folder)) {
+                    Some(folder) => {
+                        let relative = parent.strip_prefix(folder).ok()?.to_string_lossy().into_owned();
+                        match (folders.len() > 1, relative.is_empty()) {
+                            (true, true) => folder.file_name()?.to_string_lossy().into_owned(),
+                            (true, false) => format!("{} \u{2022} {relative}", folder.file_name()?.to_string_lossy()),
+                            (false, _) => relative,
+                        }
+                    }
+                    None => self.tildify(parent),
+                }
+            }
+        })
+    }
+
+    /// multiEditorTabsControl.ts `computeTabLabels` for the group's tab `index`: with `workbench.editor.labelFormat`
+    /// `short`, `medium` or `long` every tab shows its description at that verbosity (`getLabelConfigFlags`); by
+    /// default only a tab whose name another tab of the group shares gets one (`shortenTabLabels`), the medium
+    /// descriptions, or the long ones where two medium ones match but their long ones differ, cut by labels.ts
+    /// `shorten` to the parts that tell them apart, and none where they are all the same.
+    // shortcut: a diff editor's description and its `ForceDescription` are not ported, its tab shows none.
+    fn tab_description(&self, index: usize) -> Option<String> {
+        let editors = &self.editors.editors;
+        let verbosity = match self.setting("workbench.editor.labelFormat").as_str() {
+            Some("short") => Verbosity::Short,
+            Some("medium") => Verbosity::Medium,
+            Some("long") => Verbosity::Long,
+            _ => {
+                // Only an editor with a description takes part (`typeof label.description === 'string'`).
+                self.editor_description(&editors[index], Verbosity::Medium)?;
+                let name = self.editor_name(&editors[index]);
+                let duplicates: Vec<(usize, String)> = editors
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, editor)| *other == index || self.editor_name(editor) == name)
+                    .filter_map(|(other, editor)| Some((other, self.editor_description(editor, Verbosity::Medium)?)))
+                    .collect();
+                if duplicates.len() == 1 {
+                    return None;
+                }
+                // Two tabs with the same medium description whose long ones differ: every duplicate takes its long one.
+                let long = |other: usize| self.editor_description(&editors[other], Verbosity::Long).unwrap_or_default();
+                let use_long = duplicates.iter().enumerate().any(|(i, (a, medium))| duplicates[..i].iter().any(|(b, other)| other == medium && long(*a) != long(*b)));
+                let descriptions: Vec<(usize, String)> = match use_long {
+                    true => duplicates.iter().map(|(other, _)| (*other, long(*other))).collect(),
+                    false => duplicates,
+                };
+                let mut distinct: Vec<String> = Vec::new();
+                for (_, description) in &descriptions {
+                    if !distinct.contains(description) {
+                        distinct.push(description.clone());
                     }
                 }
-                None => self.tildify(parent),
-            },
+                if distinct.len() == 1 {
+                    return None;
+                }
+                let own = descriptions.iter().find(|(other, _)| *other == index).map(|(_, description)| description)?;
+                let at = distinct.iter().position(|description| description == own)?;
+                return crate::quick_input::shorten(&distinct).into_iter().nth(at);
+            }
         };
-        Some(description).filter(|description| !description.is_empty())
+        self.editor_description(&editors[index], verbosity).filter(|description| !description.is_empty())
     }
 
     /// floatingPanels.css: the floating part's `.content` clips the strip to its 7px corners (overflow hidden). GPUI
@@ -744,10 +814,11 @@ impl Workbench {
                 // Clip only the painted name. Keep the editor's full name for the tab and screen reader.
                 None => label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().text_ellipsis().child(self.editor_name(editor))),
             })
-            .children(self.untitled_description(editor).map(|description| {
+            // multiEditorTabsControl.ts `redrawTabLabel`: compact sticky tabs show no description.
+            .children((!compact).then(|| self.tab_description(index)).flatten().map(|description| {
                 // iconlabel.css `.label-description`: 0.9em at 0.7 opacity (0.95 in light themes), 0.5em after the name.
                 let opacity = if self.theme.kind == ThemeKind::Light { 0.95 } else { 0.7 };
-                super::icon_label::label_description().opacity(opacity).child(description)
+                super::icon_label::label_description().opacity(opacity).child(description).debug_selector(move || format!("tab-description-{index}"))
             }));
         let tab_scheme = self.editors.editors[index].document().scheme.clone();
         let file_icon = match matches!(tab_scheme.as_str(), crate::notebook::NOTEBOOK_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) {
@@ -4350,6 +4421,44 @@ mod tests {
         cx.run_until_parked();
         let x = |cx: &mut VisualTestContext, selector: &'static str| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")).left();
         assert!(x(cx, "codicon-arrow-down") < x(cx, "codicon-compare-changes"), "Next Conflict before Open Changes");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #1076, multiEditorTabsControl.ts `shortenTabLabels`: tabs that share a name show the parts of their folders that
+    /// tell them apart (labels.ts `shorten`, the workspace folder's root as `./`), a tab whose name is unique shows
+    /// none, and `workbench.editor.labelFormat` `short` gives every tab its folder's name.
+    #[gpui::test]
+    fn tabs_that_share_a_name_show_the_folders_that_tell_them_apart(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-editor-view-tab-labels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = ["Cargo.toml", "crates/app/Cargo.toml", "crates/lsp/Cargo.toml", "crates/app/main.rs"].map(|file| dir.join("project").join(file));
+        for file in &files {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "text").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let workspace = config::workspace::Workspace::folder(dir.join("project"));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+        for file in &files {
+            workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        }
+        cx.run_until_parked();
+        let descriptions = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (0..workbench.editors.editors.len()).map(|index| workbench.tab_description(index)).collect::<Vec<_>>());
+        let separator = std::path::MAIN_SEPARATOR;
+        let expected = [Some(format!(".{separator}")), Some(format!("\u{2026}{separator}app")), Some(format!("\u{2026}{separator}lsp")), None];
+        assert_eq!(descriptions(cx), expected);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tab-description-1").is_some(), "a shared name's description is drawn");
+        assert!(cx.debug_bounds("tab-description-3").is_none(), "a unique name has none");
+
+        workbench.update(cx, |workbench, _| workbench.update_setting("workbench.editor.labelFormat", json!("short")));
+        let expected = ["project", "app", "lsp", "app"].map(|folder| Some(folder.to_string()));
+        assert_eq!(descriptions(cx), expected);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
