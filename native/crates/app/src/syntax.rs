@@ -278,7 +278,13 @@ impl Tokenization {
         if tokens.is_empty() {
             return default_run;
         }
-        tokens.iter().map(|token| (token.end.min(text.len()), colors[theme.tokens.style(&token.scopes).foreground])).collect()
+        let mut runs: Vec<_> = tokens.iter().map(|token| (token.end.min(text.len()), colors[theme.tokens.style(&token.scopes).foreground])).collect();
+        // lineTokens.ts `convertToEndOffset`: the last token ends at the line's end, also when the grammar's time limit
+        // stopped the line before it, so every wrapped segment of the line has a run (rscode#1018).
+        if let Some(last) = runs.last_mut() {
+            last.0 = text.len();
+        }
+        runs
     }
 
     /// The token color map as the RGB bytes `minimap_runs` takes; index 0, "not set", is black.
@@ -1121,6 +1127,31 @@ mod tests {
         assert!(tokens.bracket_match(&theme, &languages, &lines, (0, 1)).is_some());
         assert!(!tokens.tokenize_in_background(&lines, Duration::MAX));
         assert_eq!(tokens.bracket_match(&theme, &languages, &lines, (71, 1)), Some(([(71, 3..4), (71, 4..5)], true)));
+    }
+
+    /// rscode#1018: a line past the grammar's time limit keeps only the tokens before where it stopped. lineTokens.ts
+    /// `convertToEndOffset` runs the last token to the line's end, so the minimap colors the rest of the line, and a
+    /// wrapped segment after the last token still has a run (`render_line` indexed an empty run list and panicked).
+    #[test]
+    fn minimap_runs_reach_the_line_end_past_the_time_limit() {
+        // textmate's rscode#311 grammar: each `b` backtracks over the 27 `a` before it, so the line passes the limit.
+        let dir = std::env::temp_dir().join(format!("rscode-1018-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let grammar = r#"{"scopeName": "source.slow", "patterns": [{"match": "(?:a|aa)*(?!a)(?<!a)|b", "name": "slow"}, {"begin": "\\{", "end": "\\}", "name": "block"}]}"#;
+        std::fs::write(dir.join("slow.json"), grammar).unwrap();
+        let package: Value = serde_json::json!({"contributes": {"grammars": [{"language": "slow", "scopeName": "source.slow", "path": "slow.json"}]}});
+        let registry = textmate::Registry::new([(dir.as_path(), &package)]);
+        let tokens = Tokenization::new(registry.grammar("slow"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let theme = load_theme(&extensions, "Dark Modern").unwrap();
+        let lines = vec![format!("{}{{", format!("{}b", "a".repeat(27)).repeat(60))];
+        let runs = tokens.minimap_runs(&theme, &Tokenization::minimap_colors(&theme), &lines, 0);
+        assert!(tokens.lines.borrow().tokens[0].last().unwrap().end < lines[0].len(), "the grammar stopped before the line end");
+        assert_eq!(runs.last().map(|run| run.0), Some(lines[0].len()));
+        // A wrapped segment of the last 10 bytes keeps a color (`OpenEditor::view_line_minimap_data`'s cut).
+        let start = lines[0].len() - 10;
+        assert!(runs.iter().any(|&(end, _)| end > start));
     }
 
     #[test]
