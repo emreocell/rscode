@@ -265,6 +265,37 @@ fn a_contents_trimmed_text_is_drawn_after_an_edit(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// inlineDecorations.ts `_getOrCreateViewModelDecoration`: an `isWholeLine` decoration's range is its lines' first
+/// to max column, so its `after` is drawn at the end of its last line and its `before` at the start of its first,
+/// wherever in the line its own range is (Error Lens sets an empty range at the error's column), also after typing.
+#[gpui::test]
+fn a_whole_line_decorations_content_is_at_the_line_start_and_end(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-content-whole-line", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    let options = json!({ "isWholeLine": true, "before": { "contentText": "B" }, "after": { "contentText": "message", "margin": "0 0 0 1ch" } });
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("ErrorLens"), options], cx).unwrap();
+    request("$trySetDecorationsFast", vec![json!(id), json!("ErrorLens"), json!([3, 3, 3, 3])], cx).unwrap();
+    let content = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text.iter().map(|injection| (injection.id, injection.position)).collect::<Vec<_>>());
+    assert_eq!(content(cx), [(0, Position::new(2, 0)), (1, Position::new(2, 5))]);
+
+    // Typing within the line or at its end keeps the `after` at the line's new end.
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.move_to(Position::new(2, 1), false);
+        editor.type_text("x");
+    });
+    assert_eq!(content(cx), [(0, Position::new(2, 0)), (1, Position::new(2, 6))]);
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.move_to(Position::new(2, 6), false);
+        editor.type_text("!");
+    });
+    assert_eq!(content(cx), [(0, Position::new(2, 0)), (1, Position::new(2, 7))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// abstractCodeEditorService.ts `getCSSTextForModelDecorationContentClassName`: `width` makes the content an
 /// inline block, its border box with `box-sizing: border-box` once a border is set, and the margin takes room
 /// outside it.

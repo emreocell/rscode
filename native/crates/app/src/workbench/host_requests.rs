@@ -79,7 +79,10 @@ impl Workbench {
     }
 
     pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
-        let stickiness = self.editors.decoration_types.get(key).map(|decoration_type| decoration_type.stickiness).unwrap_or_default();
+        let decoration_type = self.editors.decoration_types.get(key);
+        let stickiness = decoration_type.map(|decoration_type| decoration_type.stickiness).unwrap_or_default();
+        // `isWholeLine` is read from the base options alone (decorationTypeOptionsProvider), so either kind's style has it.
+        let is_whole_line = decoration_type.is_some_and(|decoration_type| decoration_type.style(false).is_whole_line);
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered,
         // its UTF-16 columns as chars.
@@ -95,6 +98,7 @@ impl Workbench {
             let (start, end) = (clamp(decoration.start), clamp(decoration.end));
             (decoration.start, decoration.end) = (start.min(end), start.max(end));
             decoration.stickiness = stickiness;
+            decoration.is_whole_line = is_whole_line;
         }
         drop(document);
         editor.text_decorations.retain(|decoration| decoration.key != key);

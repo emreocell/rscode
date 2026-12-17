@@ -754,7 +754,7 @@ impl InstanceRenderOptions {
 }
 
 /// One decoration of a type in an editor: 0-based model positions, the `renderOptions` and `hoverMessage` of
-/// `IDecorationOptions`, and the stickiness of its type.
+/// `IDecorationOptions`, and the stickiness and `isWholeLine` of its type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub key: String,
@@ -764,11 +764,24 @@ pub struct TextDecoration {
     /// The `IMarkdownString`s of `hoverMessage`.
     pub hover_message: Vec<Value>,
     pub stickiness: Stickiness,
+    pub is_whole_line: bool,
 }
 
 impl TextDecoration {
     pub fn new(key: impl Into<String>, start: Position, end: Position) -> Self {
-        TextDecoration { key: key.into(), start, end, render_options: None, hover_message: Vec::new(), stickiness: Stickiness::default() }
+        TextDecoration { key: key.into(), start, end, render_options: None, hover_message: Vec::new(), stickiness: Stickiness::default(), is_whole_line: false }
+    }
+
+    /// Where its `before` (`side` 0) or `after` (1) content is injected: at its start or end, and for an
+    /// `isWholeLine` decoration at the start of its first line and the end of its last (inlineDecorations.ts
+    /// `_getOrCreateViewModelDecoration` widens the range to the lines' first and max columns).
+    pub fn content_position(&self, side: usize, lines: &[String]) -> Position {
+        match (self.is_whole_line, side) {
+            (false, 0) => self.start,
+            (false, _) => self.end,
+            (true, 0) => Position::new(self.start.line, 0),
+            (true, _) => Position::new(self.end.line, lines.get(self.end.line).map_or(0, |line| line.chars().count())),
+        }
     }
 
     /// The decoration is a tracked range of the model: it moves through the replace of `start..end` by text ending
@@ -832,16 +845,16 @@ fn host_position(line: usize, column: usize) -> Position {
     }
 }
 
-/// Puts each `before` and `after` injected text at its decoration's start and end, which their own stickiness
-/// would not keep.
-pub(super) fn place_decoration_content(decorations: &[TextDecoration], injected_text: &mut [InjectedText]) {
+/// Puts each `before` and `after` injected text at its decoration's start and end (a whole-line one's line start and
+/// end), which their own stickiness would not keep.
+pub(super) fn place_decoration_content(decorations: &[TextDecoration], lines: &[String], injected_text: &mut [InjectedText]) {
     if decorations.is_empty() {
         return;
     }
     let mut moved = false;
     for injection in injected_text.iter_mut().filter(|injection| injection.owner == InjectionOwner::DecorationContent) {
         let Some(decoration) = decorations.get(injection.id / 2) else { continue };
-        let position = if injection.id % 2 == 0 { decoration.start } else { decoration.end };
+        let position = decoration.content_position(injection.id % 2, lines);
         moved |= injection.position != position;
         injection.position = position;
     }
@@ -876,11 +889,12 @@ impl super::OpenEditor {
         self.set_injected_text(InjectionOwner::DecorationContent, injections);
     }
 
+    /// Tracks the decorations through an edit; their content is placed once the lines have changed
+    /// (`place_decoration_content`), as a whole-line one's `after` goes to its line's new end.
     pub(super) fn track_text_decorations(&mut self, start: Position, end: Position, new_end: Position) {
         for decoration in &mut self.text_decorations {
             decoration.track(start, end, new_end);
         }
-        place_decoration_content(&self.text_decorations, &mut self.injected_text);
     }
 }
 
