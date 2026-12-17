@@ -953,13 +953,12 @@ impl Workbench {
                         workbench.update(cx, |workbench, _| workbench.note_edge_track(crate::workbench::edge_scrollbar::EdgeTarget::DiffOverview(group), edge));
                         // overviewRulerFeature.ts: a pointer down on the ruler is `delegateVerticalScrollbarPointerDown` of
                         // the modified editor, so a press on the track jumps there and one on the viewport slider drags it.
-                        let pressed = workbench.clone();
                         window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
                             if phase != gpui::DispatchPhase::Bubble || event.button != gpui::MouseButton::Left || !scrollbar.needed || !hitbox.is_hovered(window) {
                                 return;
                             }
                             cx.stop_propagation();
-                            pressed.update(cx, |workbench, cx| {
+                            workbench.update(cx, |workbench, cx| {
                                 if group != workbench.editors.id {
                                     workbench.focus_group(group, window, cx);
                                 }
