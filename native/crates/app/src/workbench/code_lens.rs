@@ -221,10 +221,7 @@ impl Workbench {
     /// no provider is left.
     pub(super) fn code_lens_registrations_changed(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
-        let uri = editor.document().uri();
-        let language = editor.document().language_id.clone();
-        let candidate = Candidate { uri: &uri, language: &language };
-        match self.language_features.ordered(REGISTER, &candidate).is_empty() {
+        match self.code_lens_providers(editor).is_empty() {
             true => self.dispose_code_lenses(),
             false => self.schedule_code_lenses(cx),
         }
@@ -233,6 +230,9 @@ impl Workbench {
     /// `$emitCodeLensEvent`: a provider of the model changed its lenses.
     pub(crate) fn code_lens_provider_changed(&mut self, event_handle: u64, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
+        if !self.host.is_document(editor) {
+            return;
+        }
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
