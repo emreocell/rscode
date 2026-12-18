@@ -2095,6 +2095,7 @@ dependencies = [
  "flate2",
  "futures",
  "getrandom 0.4.4",
+ "libc",
  "md-5",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -3029,7 +3030,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/longbridge/gpui-fast?rev=c606fa619ddeed9fb6b2635a9a3ecba31b70f99e#c606fa619ddeed9fb6b2635a9a3ecba31b70f99e"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -4541,8 +4541,6 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 [[package]]
 name = "notify"
 version = "9.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
  "bitflags",
  "inotify",
