@@ -1015,8 +1015,8 @@ pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target,
 
 /// `fixSettingLinks`: `` `#key#` `` and `'#key#'` become a link named "Category: Label", or that name quoted.
 pub fn fix_setting_links(text: &str, linkify: bool) -> String {
-    let pattern = regex::Regex::new(r"`#([^#\s`]+)#`|'#([^#\s']+)#'").expect("the setting link pattern compiles");
-    pattern
+    static PATTERN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"`#([^#\s`]+)#`|'#([^#\s']+)#'").expect("the setting link pattern compiles"));
+    PATTERN
         .replace_all(text, |captures: &regex::Captures| {
             let key = captures.get(1).or_else(|| captures.get(2)).map_or("", |key| key.as_str());
             let (category, label) = setting_key_to_display_format(key, "", false);
@@ -1031,7 +1031,7 @@ pub fn fix_setting_links(text: &str, linkify: bool) -> String {
 /// `renderSettingMarkdown`: the description with its setting links fixed, as a trusted markdown string.
 pub fn description_blocks(description: &str) -> Vec<Block> {
     let value = fix_setting_links(description, true);
-    crate::markdown::parse(&MarkdownString { value: &value, is_trusted: &Value::Bool(true), support_theme_icons: false })
+    crate::markdown::parse(&MarkdownString { value: &value, is_trusted: &Value::Bool(true), support_theme_icons: false, support_html: false })
 }
 
 /// `matchesAllTags` with the setting's `tags` set: its schema tags, `modified` when configured and `hasPolicy`
