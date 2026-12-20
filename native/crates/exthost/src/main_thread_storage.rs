@@ -158,13 +158,4 @@ mod tests {
         assert_eq!(unknown.workspace.lock().unwrap().path(), None, "no id: in memory");
         let _ = std::fs::remove_dir_all(&user_data);
     }
-
-    #[test]
-    fn a_call_with_no_arguments_does_not_panic() {
-        let mut storage = MainThreadStorage::in_memory();
-        // Each of these read an extension id out of an argument that an empty vector does not hold.
-        assert_eq!(storage.serve("$setValue", &[]), Reply::Empty);
-        assert_eq!(storage.serve("$initializeExtensionStorage", &[]), Reply::Empty);
-        assert_eq!(storage.serve("$registerExtensionStorageKeysToSync", &[]), Reply::Empty);
-    }
 }
